@@ -1,9 +1,15 @@
 
 import requests
 import subprocess
+import re
 from pathlib import Path
-from gtts import gTTS
+from io import BytesIO
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+from gtts import gTTS
+
+# =====================================
+# 基本設定
+# =====================================
 
 OUT = Path("output")
 OUT.mkdir(exist_ok=True)
@@ -20,132 +26,186 @@ SCRIPT = [
 ]
 
 HEADERS = {
-    "User-Agent": "HistoryShortsBot/1.0 (educational project)"
+    "User-Agent": "HistoryShortsBot/1.0 (educational video project)"
 }
 
+# =====================================
+# フォント
+# =====================================
+
+def get_font(size):
+    paths = [
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf"
+    ]
+
+    for path in paths:
+        if Path(path).exists():
+            return ImageFont.truetype(path, size)
+
+    return ImageFont.load_default()
+
+
+# =====================================
+# 画像取得
+# =====================================
 
 def get_image():
     print("歴史画像を検索中...")
 
     api = "https://commons.wikimedia.org/w/api.php"
 
-    params = {
-        "action": "query",
-        "list": "search",
-        "srsearch": "Roman Forum ancient Rome",
-        "srnamespace": 6,
-        "srlimit": 30,
-        "format": "json"
-    }
+    searches = [
+        "Roman Forum ancient Rome",
+        "Colosseum Rome",
+        "Ancient Roman ruins",
+        "Roman Empire architecture",
+        "Roman ancient city"
+    ]
 
-    response = requests.get(
-        api, params=params,
-        headers=HEADERS, timeout=30
-    )
-    response.raise_for_status()
+    for keyword in searches:
+        print("検索:", keyword)
 
-    results = response.json().get(
-        "query", {}
-    ).get("search", [])
+        params = {
+            "action": "query",
+            "generator": "search",
+            "gsrsearch": keyword,
+            "gsrnamespace": 6,
+            "gsrlimit": 30,
+            "prop": "imageinfo",
+            "iiprop": "url|extmetadata",
+            "iiurlwidth": 1200,
+            "format": "json"
+        }
 
-    for item in results:
-        image_data = requests.get(
-            api,
-            params={
-                "action": "query",
-                "titles": item["title"],
-                "prop": "imageinfo",
-                "iiprop": "url|extmetadata",
-                "iiurlwidth": 1080,
-                "format": "json"
-            },
-            headers=HEADERS,
-            timeout=30
-        )
-        image_data.raise_for_status()
-
-        pages = image_data.json().get(
-            "query", {}
-        ).get("pages", {})
-
-        for page in pages.values():
-            infos = page.get("imageinfo", [])
-            if not infos:
-                continue
-
-            info = infos[0]
-            metadata = info.get("extmetadata", {})
-
-            license_name = metadata.get(
-                "LicenseShortName", {}
-            ).get("value", "")
-
-            allowed = (
-                "Public domain" in license_name
-                or "CC0" in license_name
-                or "CC BY" in license_name
+        try:
+            response = requests.get(
+                api,
+                params=params,
+                headers=HEADERS,
+                timeout=30
             )
+            response.raise_for_status()
 
-            if not allowed:
-                continue
+            pages = response.json().get(
+                "query", {}
+            ).get("pages", {})
 
-            url = info.get("thumburl") or info.get("url")
-            if not url:
-                continue
+            for page in pages.values():
+                infos = page.get("imageinfo", [])
 
-            try:
-                image = requests.get(
-                    url, headers=HEADERS, timeout=30
-                )
-                image.raise_for_status()
+                if not infos:
+                    continue
 
-                path = OUT / "history.jpg"
-                path.write_bytes(image.content)
+                info = infos[0]
+                metadata = info.get("extmetadata", {})
 
-                with Image.open(path) as im:
-                    im.verify()
+                license_name = metadata.get(
+                    "LicenseShortName", {}
+                ).get("value", "")
 
-                artist = metadata.get(
-                    "Artist", {}
-                ).get("value", "Unknown")
+                license_lower = license_name.lower()
 
-                source = info.get(
-                    "descriptionurl", ""
-                )
-
-                (OUT / "attribution.txt").write_text(
-                    f"Title: {item['title']}\n"
-                    f"Artist: {artist}\n"
-                    f"License: {license_name}\n"
-                    f"Source: {source}\n",
-                    encoding="utf-8"
+                allowed = (
+                    "public domain" in license_lower
+                    or "cc0" in license_lower
+                    or "cc by" in license_lower
                 )
 
-                print("画像取得成功")
-                return
+                # 商用利用や編集が制限される画像は除外
+                if not allowed:
+                    continue
 
-            except Exception as error:
-                print("画像をスキップ:", error)
+                if "nc" in license_lower or "nd" in license_lower:
+                    continue
 
-    raise RuntimeError("利用可能な歴史画像が見つかりません")
+                url = info.get("thumburl") or info.get("url")
 
+                if not url:
+                    continue
 
-def make_audio():
-    print("ナレーション生成中...")
+                try:
+                    image_response = requests.get(
+                        url,
+                        headers=HEADERS,
+                        timeout=30
+                    )
+                    image_response.raise_for_status()
 
-    text = "".join(SCRIPT)
+                    with Image.open(
+                        BytesIO(image_response.content)
+                    ) as img:
+                        img.verify()
 
-    tts = gTTS(
-        text=text,
-        lang="ja",
-        slow=False
+                    with Image.open(
+                        BytesIO(image_response.content)
+                    ) as img:
+                        img.convert("RGB").save(
+                            OUT / "history.jpg",
+                            quality=95
+                        )
+
+                    artist = metadata.get(
+                        "Artist", {}
+                    ).get("value", "Unknown")
+
+                    source = info.get(
+                        "descriptionurl", ""
+                    )
+
+                    (OUT / "attribution.txt").write_text(
+                        f"Title: {page['title']}\n"
+                        f"Artist: {artist}\n"
+                        f"License: {license_name}\n"
+                        f"Source: {source}\n",
+                        encoding="utf-8"
+                    )
+
+                    print("画像取得成功!")
+                    print(page["title"])
+                    return
+
+                except Exception as error:
+                    print("画像スキップ:", error)
+
+        except Exception as error:
+            print("検索エラー:", error)
+
+    raise RuntimeError(
+        "画像を取得できませんでした。"
+        "ネットワークまたはWikimedia Commonsを確認してください。"
     )
 
-    tts.save(str(OUT / "voice.mp3"))
+
+# =====================================
+# 画像デザイン
+# =====================================
+
+def wrap_text(draw, text, font, max_width):
+    lines = []
+    current = ""
+
+    for char in text:
+        test = current + char
+
+        if draw.textbbox(
+            (0, 0), test, font=font
+        )[2] <= max_width:
+            current = test
+        else:
+            if current:
+                lines.append(current)
+            current = char
+
+    if current:
+        lines.append(current)
+
+    return "\n".join(lines)
 
 
-def make_image():
-    print("画像を加工中...")
+def make_slide(sentence, index):
+    print("画像デザイン:", index + 1)
 
     img = Image.open(
         OUT / "history.jpg"
@@ -158,125 +218,219 @@ def make_image():
     )
 
     overlay = Image.new(
-        "RGBA", img.size, (0, 0, 0, 105)
+        "RGBA",
+        img.size,
+        (0, 0, 0, 105)
     )
 
     img = Image.alpha_composite(
-        img.convert("RGBA"), overlay
+        img.convert("RGBA"),
+        overlay
     )
 
     draw = ImageDraw.Draw(img)
 
-    font_path = (
-        "/usr/share/fonts/opentype/noto/"
-        "NotoSansCJK-Regular.ttc"
-    )
+    title_font = get_font(68)
+    caption_font = get_font(57)
 
-    font = ImageFont.truetype(
-        font_path, 65
-    )
-
-    draw.text(
-        (65, 170),
+    # 上部タイトル
+    title = wrap_text(
+        draw,
         TITLE,
-        font=font,
+        title_font,
+        950
+    )
+
+    draw.multiline_text(
+        (65, 150),
+        title,
+        font=title_font,
         fill="white",
         stroke_width=3,
-        stroke_fill="black"
+        stroke_fill="black",
+        spacing=20
     )
 
+    # 下部字幕
+    caption = wrap_text(
+        draw,
+        sentence,
+        caption_font,
+        920
+    )
+
+    bbox = draw.multiline_textbbox(
+        (0, 0),
+        caption,
+        font=caption_font,
+        spacing=22,
+        stroke_width=2
+    )
+
+    text_height = bbox[3] - bbox[1]
+
+    y = 1500 - text_height // 2
+
+    draw.rounded_rectangle(
+        (35, y - 45, 1045, y + text_height + 55),
+        radius=30,
+        fill=(0, 0, 0, 175)
+    )
+
+    draw.multiline_text(
+        (80, y),
+        caption,
+        font=caption_font,
+        fill="white",
+        stroke_width=2,
+        stroke_fill="black",
+        spacing=22
+    )
+
+    path = OUT / f"slide_{index:02}.jpg"
+
     img.convert("RGB").save(
-        OUT / "poster.jpg",
+        path,
         quality=95
     )
 
+    return path
 
-def stamp(seconds):
-    ms = int(seconds * 1000)
 
-    hours, ms = divmod(ms, 3600000)
-    minutes, ms = divmod(ms, 60000)
-    seconds, ms = divmod(ms, 1000)
+# =====================================
+# ナレーション生成
+# =====================================
 
-    return (
-        f"{hours:02}:{minutes:02}:"
-        f"{seconds:02},{ms:03}"
+def make_audio(index, sentence):
+    print("ナレーション:", index + 1)
+
+    path = OUT / f"voice_{index:02}.mp3"
+
+    tts = gTTS(
+        text=sentence,
+        lang="ja",
+        slow=False
     )
 
+    tts.save(str(path))
 
-def make_subtitles():
-    print("字幕を作成中...")
-
-    duration = float(
-        subprocess.check_output([
-            "ffprobe",
-            "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1",
-            str(OUT / "voice.mp3")
-        ]).decode().strip()
-    )
-
-    total_chars = sum(len(s) for s in SCRIPT)
-    elapsed = 0
-    entries = []
-
-    for i, sentence in enumerate(SCRIPT):
-        start = elapsed
-
-        elapsed += (
-            duration * len(sentence) / total_chars
-        )
-
-        entries.append(
-            f"{i+1}\n"
-            f"{stamp(start)} --> {stamp(elapsed)}\n"
-            f"{sentence}\n"
-        )
-
-    (OUT / "captions.srt").write_text(
-        "\n".join(entries),
-        encoding="utf-8"
-    )
+    return path
 
 
-def make_video():
-    print("動画を生成中...")
+# =====================================
+# 動画生成
+# =====================================
+
+def make_clip(index, image_path, audio_path):
+    print("動画作成:", index + 1)
+
+    output = OUT / f"clip_{index:02}.mp4"
 
     subprocess.run([
         "ffmpeg",
         "-y",
         "-loop", "1",
         "-framerate", "30",
-        "-i", str(OUT / "poster.jpg"),
-        "-i", str(OUT / "voice.mp3"),
-        "-vf",
-        "subtitles=output/captions.srt:"
-        "force_style='FontName=Noto Sans CJK JP,"
-        "FontSize=22,Outline=2,MarginV=180'",
+        "-i", str(image_path),
+        "-i", str(audio_path),
         "-c:v", "libx264",
+        "-preset", "ultrafast",
         "-tune", "stillimage",
         "-pix_fmt", "yuv420p",
         "-c:a", "aac",
+        "-b:a", "192k",
         "-shortest",
         "-movflags", "+faststart",
-        str(OUT / "video.mp4")
+        str(output)
     ], check=True)
 
-    print("動画完成！")
+    return output
 
+
+# =====================================
+# 動画結合
+# =====================================
+
+def combine_clips(clips):
+    print("動画を結合中...")
+
+    concat_file = OUT / "concat.txt"
+
+    lines = []
+
+    for clip in clips:
+        lines.append(
+            f"file '{clip.name}'"
+        )
+
+    concat_file.write_text(
+        "\n".join(lines),
+        encoding="utf-8"
+    )
+
+    final_video = OUT / "video.mp4"
+
+    subprocess.run([
+        "ffmpeg",
+        "-y",
+        "-f", "concat",
+        "-safe", "0",
+        "-i", str(concat_file),
+        "-c:v", "libx264",
+        "-preset", "ultrafast",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        "-movflags", "+faststart",
+        str(final_video)
+    ], check=True, cwd=str(OUT))
+
+    print("動画完成!")
+    print("保存先:", final_video)
+
+
+# =====================================
+# メイン処理
+# =====================================
 
 def main():
-    get_image()
-    make_audio()
-    make_image()
-    make_subtitles()
-    make_video()
+    print("============================")
+    print("HISTORY SHORTS BOT START")
+    print("============================")
 
-    print("====================")
-    print("歴史Shorts生成成功！")
-    print("保存先: output/video.mp4")
-    print("====================")
+    # 1. 画像取得
+    get_image()
+
+    clips = []
+
+    # 2. 各文章の動画を作成
+    for index, sentence in enumerate(SCRIPT):
+
+        image_path = make_slide(
+            sentence,
+            index
+        )
+
+        audio_path = make_audio(
+            index,
+            sentence
+        )
+
+        clip = make_clip(
+            index,
+            image_path,
+            audio_path
+        )
+
+        clips.append(clip)
+
+    # 3. 全動画を結合
+    combine_clips(clips)
+
+    print("============================")
+    print("ALL COMPLETED!")
+    print("output/video.mp4")
+    print("============================")
 
 
 if __name__ == "__main__":
