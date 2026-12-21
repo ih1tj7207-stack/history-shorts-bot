@@ -1,4 +1,4 @@
 
-requests
-gTTS
-Pillow
+requests==2.32.5
+Pillow==11.3.0
+gTTS==2.5.4
