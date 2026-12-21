@@ -1,0 +1,48 @@
+
+{
+  "title": "大英帝国はなぜ解体した？",
+  "source": "https://www.britannica.com/place/British-Empire",
+  "scenes": [
+    {
+      "image_query": "British Empire historical map",
+      "caption": "世界に広がった大英帝国",
+      "lines": [
+        {
+          "speaker": "犯人",
+          "text": "かつて世界中に領土を持っていた大英帝国。",
+          "effect": ""
+        },
+        {
+          "speaker": "パープ",
+          "text": "そんなに大きかったのか。",
+          "effect": ""
+        },
+        {
+          "speaker": "犯人",
+          "text": "しかし、時代とともに植民地は次々と独立していきました。",
+          "effect": ""
+        },
+        {
+          "speaker": "犯人",
+          "text": "大英帝国は儚く散っていきました。",
+          "effect": ""
+        },
+        {
+          "speaker": "パープ",
+          "text": "儚くないだろ。",
+          "effect": ""
+        },
+        {
+          "speaker": "犯人",
+          "text": "儚いだろ！！",
+          "effect": "distortion"
+        },
+        {
+          "speaker": "犯人",
+          "text": "次の日には植民地全部なくなってそうだろ！！",
+          "effect": "distortion"
+        }
+      ]
+    }
+  ]
+}
