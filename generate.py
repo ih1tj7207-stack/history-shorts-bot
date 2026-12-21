@@ -1,569 +1,406 @@
 
+import json
 import math
-import wave
-import struct
 import random
 import subprocess
-import requests
-import datetime
-
+import wave
+import struct
+import textwrap
 from pathlib import Path
 from io import BytesIO
-from PIL import Image, ImageDraw, ImageFont, ImageOps
-from gtts import gTTS
+
+import requests
+from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).parent
 OUT = ROOT / "output"
 WORK = ROOT / "work"
+ASSETS = ROOT / "assets"
 
-OUT.mkdir(exist_ok=True)
-WORK.mkdir(exist_ok=True)
+for folder in (OUT, WORK, ASSETS):
+    folder.mkdir(exist_ok=True)
 
 W, H, FPS = 1080, 1920, 24
+VOICEVOX = "http://127.0.0.1:50021"
 
-HEADERS = {
-    "User-Agent": "HistoryShortsBot/3.0"
+SPEAKERS = {
+    "犯人": 21,
+    "パープ": 10
 }
 
-VOICE_SPEED = 1.30
-BGM_VOLUME = 0.12
-SFX_VOLUME = 0.32
-
-TOPICS = [
-    {
-        "title": "ローマ帝国はなぜ衰退した？",
-        "source": "https://www.britannica.com/place/Roman-Empire",
-        "scenes": [
-            ("かつて地中海世界を支配したローマ帝国。その領土は広大でした。",
-             "Roman Empire ancient Rome",
-             "地中海世界を支配した巨大帝国"),
-            ("しかし、広大な領土を管理することは簡単ではありませんでした。",
-             "Roman Empire ancient map",
-             "広すぎる領土の管理"),
-            ("政治の混乱、経済問題、軍事的な負担など、複数の問題が重なりました。",
-             "Ancient Roman ruins",
-             "政治・経済・軍事の問題"),
-            ("西ローマ帝国は476年に滅亡しました。一方、東ローマ帝国はその後も長く存続しました。",
-             "Byzantine Constantinople",
-             "476年、西ローマ帝国が滅亡")
-        ]
-    },
-    {
-        "title": "ピラミッドはどう建設された？",
-        "source": "https://www.britannica.com/topic/Pyramids-of-Giza",
-        "scenes": [
-            ("古代エジプトには、現在も残る巨大なピラミッドがあります。",
-             "Great Pyramid Giza Egypt",
-             "古代エジプトの巨大建造物"),
-            ("建設には大量の石材と、多くの労働者が必要でした。",
-             "Egypt pyramid limestone blocks",
-             "大量の石材と労働力"),
-            ("労働者の生活を支える集落や食料の記録も発見されています。",
-             "Giza workers village archaeology",
-             "労働者の暮らしも明らかに"),
-            ("具体的な建設方法には未解明の部分もあります。研究は現在も続いています。",
-             "Great Pyramid interior Egypt",
-             "今も研究が続く建設の謎")
-        ]
-    },
-    {
-        "title": "明治維新で日本はどう変わった？",
-        "source": "https://www.britannica.com/event/Meiji-Restoration",
-        "scenes": [
-            ("19世紀の日本は、江戸幕府によって統治されていました。",
-             "Edo period Japan old painting",
-             "江戸幕府の時代"),
-            ("しかし、国内外の情勢が変化し、幕府の政治体制は揺らぎます。",
-             "Black ships Perry Japan",
-             "大きく変化する国内外の情勢"),
-            ("1868年、明治政府が成立し、政治や社会の仕組みが変わりました。",
-             "Meiji Restoration Japan historical",
-             "1868年、明治維新"),
-            ("日本は教育や産業などの制度を改革し、近代化を進めていきました。",
-             "Meiji era Japan modernization",
-             "近代化へ進む日本")
-        ]
-    },
-    {
-        "title": "ポンペイを襲った大噴火",
-        "source": "https://www.britannica.com/place/Pompeii",
-        "scenes": [
-            ("古代ローマ時代、イタリアにはポンペイという都市がありました。",
-             "Pompeii ancient city ruins",
-             "古代ローマの都市ポンペイ"),
-            ("西暦79年、ヴェスヴィオ火山が大規模な噴火を起こしました。",
-             "Mount Vesuvius volcano",
-             "西暦79年、火山が噴火"),
-            ("火山灰などによって都市は埋まり、その後長い間地中に残されました。",
-             "Pompeii archaeological excavation",
-             "火山噴出物に覆われた都市"),
-            ("発掘によって当時の建物や暮らしが明らかになっています。",
-             "Pompeii ancient Roman street",
-             "古代の暮らしを伝える遺跡")
-        ]
-    },
-    {
-        "title": "シルクロードの本当の役割",
-        "source": "https://www.britannica.com/topic/Silk-Road-trade-route",
-        "scenes": [
-            ("シルクロードは、東アジアと西アジアなどを結んだ交易路の総称です。",
-             "Silk Road ancient map",
-             "東西を結んだ交易路"),
-            ("絹だけでなく、香辛料や工芸品なども各地へ運ばれました。",
-             "Silk Road ancient caravan",
-             "絹や香辛料が行き交う"),
-            ("商品だけではなく、宗教や技術、文化も広がっていきました。",
-             "Dunhuang Mogao caves",
-             "宗教や文化も伝わった"),
-            ("異なる文明が交流する重要な役割を果たしたのです。",
-             "Silk Road Samarkand architecture",
-             "文明をつないだ道")
-        ]
-    },
-    {
-        "title": "産業革命は何を変えた？",
-        "source": "https://www.britannica.com/event/Industrial-Revolution",
-        "scenes": [
-            ("18世紀後半、イギリスで産業革命が始まりました。",
-             "Industrial Revolution England factory",
-             "イギリスから始まった産業革命"),
-            ("機械の導入によって、工場で大量に製品を生産できるようになりました。",
-             "Industrial Revolution textile mill",
-             "機械による大量生産"),
-            ("鉄道や蒸気機関の発展も、人々の移動や物流を変えました。",
-             "Early steam locomotive",
-             "蒸気機関と鉄道の発展"),
-            ("産業革命は経済や都市、働き方を大きく変えました。",
-             "Industrial Revolution historical city",
-             "現代社会につながる大変革")
-        ]
-    }
+FONT_PATHS = [
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
 ]
 
 
-def run(cmd):
-    subprocess.run(cmd, check=True)
+def run(command):
+    subprocess.run(command, check=True)
 
 
 def font(size):
-    paths = [
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf"
-    ]
-
-    for path in paths:
+    for path in FONT_PATHS:
         if Path(path).exists():
             return ImageFont.truetype(path, size)
-
     return ImageFont.load_default()
 
 
-def get_image(query):
-    api = "https://commons.wikimedia.org/w/api.php"
-
-    params = {
-        "action": "query",
-        "generator": "search",
-        "gsrsearch": query,
-        "gsrnamespace": 6,
-        "gsrlimit": 10,
-        "prop": "imageinfo",
-        "iiprop": "url|extmetadata",
-        "iiurlwidth": 1200,
-        "format": "json"
-    }
-
-    try:
-        response = requests.get(
-            api, params=params,
-            headers=HEADERS, timeout=30
-        )
-        response.raise_for_status()
-
-        pages = response.json().get(
-            "query", {}
-        ).get("pages", {})
-
-        for page in pages.values():
-            infos = page.get("imageinfo", [])
-
-            if not infos:
-                continue
-
-            info = infos[0]
-            metadata = info.get("extmetadata", {})
-
-            license_name = metadata.get(
-                "LicenseShortName", {}
-            ).get("value", "")
-
-            if not license_name:
-                continue
-
-            license_lower = license_name.lower()
-
-            if "nc" in license_lower or "nd" in license_lower:
-                continue
-
-            url = info.get("thumburl") or info.get("url")
-
-            if not url:
-                continue
-
-            image_response = requests.get(
-                url, headers=HEADERS, timeout=30
-            )
-            image_response.raise_for_status()
-
-            img = Image.open(
-                BytesIO(image_response.content)
-            ).convert("RGB")
-
-            if img.width < 300 or img.height < 200:
-                continue
-
-            artist = metadata.get(
-                "Artist", {}
-            ).get("value", "Unknown")
-
-            return (
-                img,
-                page.get("title", ""),
-                artist,
-                license_name
-            )
-
-    except Exception as error:
-        print("画像取得エラー:", error)
-
-    return None
-
-
-def fallback_image(query):
-    img = Image.new("RGB", (W, H), (25, 32, 48))
-    draw = ImageDraw.Draw(img)
-
-    draw.text(
-        (70, 750), "HISTORY",
-        font=font(85),
-        fill=(220, 180, 100)
-    )
-
-    draw.text(
-        (70, 900), query,
-        font=font(38),
-        fill="white"
-    )
-
-    return img
-
-
-def make_scene_image(scene, index, folder):
-    text, query, caption = scene
-    result = get_image(query)
-
-    if result:
-        img, title, artist, license_name = result
-
-        credit = (
-            f"Title: {title}\n"
-            f"Artist: {artist}\n"
-            f"License: {license_name}\n\n"
-        )
-    else:
-        img = fallback_image(query)
-        credit = "Fallback illustration\n\n"
-
-    img = ImageOps.fit(
-        img, (W, H),
-        method=Image.Resampling.LANCZOS
-    ).convert("RGBA")
-
-    overlay = Image.new(
-        "RGBA", (W, H), (5, 8, 18, 85)
-    )
-
-    img = Image.alpha_composite(img, overlay)
-    draw = ImageDraw.Draw(img)
-
-    draw.rounded_rectangle(
-        (45, 65, 1035, 220),
-        radius=25,
-        fill=(8, 12, 22, 215)
-    )
-
-    draw.text(
-        (80, 105),
-        "HISTORY DOCUMENTARY",
-        font=font(37),
-        fill=(232, 190, 110)
-    )
-
-    draw.rounded_rectangle(
-        (45, 1370, 1035, 1710),
-        radius=28,
-        fill=(5, 8, 15, 220)
-    )
-
-    f = font(62)
-    lines = []
-    current = ""
-
-    for char in caption:
-        test = current + char
-
-        if draw.textbbox((0, 0), test, font=f)[2] < 890:
-            current = test
-        else:
-            lines.append(current)
-            current = char
-
-    if current:
-        lines.append(current)
-
-    y = 1440
-
-    for line in lines:
-        draw.text(
-            (85, y), line,
-            font=f,
-            fill="white",
-            stroke_width=3,
-            stroke_fill="black"
-        )
-        y += 95
-
-    draw.text(
-        (80, 1800),
-        f"SCENE {index + 1:02}",
-        font=font(28),
-        fill=(225, 195, 135)
-    )
-
-    path = folder / f"scene_{index}.jpg"
-
-    img.convert("RGB").save(
-        path, quality=94
-    )
-
-    with open(
-        folder / "image_credits.txt",
-        "a", encoding="utf-8"
-    ) as file:
-        file.write(credit)
-
-    return path
-
-
-# =====================================
-# ナレーション
-# =====================================
-
-def make_voice(text, index, folder):
-    raw = folder / f"voice_raw_{index}.mp3"
-    fast = folder / f"voice_{index}.mp3"
-
-    gTTS(
-        text=text,
-        lang="ja",
-        slow=False
-    ).save(str(raw))
-
-    run([
-        "ffmpeg", "-y",
-        "-i", str(raw),
-        "-filter:a", f"atempo={VOICE_SPEED}",
-        "-c:a", "libmp3lame",
-        "-b:a", "128k",
-        str(fast)
-    ])
-
-    return fast
-
-
-def audio_duration(path):
+def duration(path):
     result = subprocess.check_output([
         "ffprobe", "-v", "error",
         "-show_entries", "format=duration",
         "-of", "default=noprint_wrappers=1:nokey=1",
         str(path)
-    ], text=True)
-
-    return float(result.strip())
-
-
-# =====================================
-# 映画風のオリジナルBGM
-# =====================================
-
-def make_bgm(duration, path, seed):
-    print("映画風BGMを作曲中...")
-
-    random.seed(seed)
-
-    sample_rate = 24000
-    total = int(duration * sample_rate)
-
-    chords = [
-        [110.00, 130.81, 164.81],
-        [98.00, 116.54, 146.83],
-        [82.41, 98.00, 123.47],
-        [92.50, 110.00, 138.59]
-    ]
-
-    with wave.open(str(path), "wb") as wav:
-        wav.setnchannels(2)
-        wav.setsampwidth(2)
-        wav.setframerate(sample_rate)
-
-        chunk = 4096
-
-        for start in range(0, total, chunk):
-            frames = []
-
-            for n in range(start, min(start + chunk, total)):
-                t = n / sample_rate
-                chord = chords[int(t / 9) % len(chords)]
-
-                fade_in = min(1.0, t / 3)
-                fade_out = min(1.0, (duration - t) / 4)
-                envelope = max(0, min(fade_in, fade_out))
-
-                pad = 0.0
-
-                for j, freq in enumerate(chord):
-                    pad += (
-                        math.sin(2 * math.pi * freq * t)
-                        * (0.035 / (j + 1))
-                    )
-
-                bass = (
-                    math.sin(2 * math.pi * 55 * t)
-                    * 0.025
-                    * (0.5 + 0.5 * math.sin(2 * math.pi * 0.5 * t))
-                )
-
-                shimmer = (
-                    math.sin(2 * math.pi * 440 * t)
-                    * 0.006
-                )
-
-                sample = (pad + bass + shimmer) * envelope
-                sample = max(-0.8, min(0.8, sample))
-
-                value = int(sample * 32767)
-
-                frames.append(
-                    struct.pack("<hh", value, value)
-                )
-
-            wav.writeframes(b"".join(frames))
+    ])
+    return float(result.decode().strip())
 
 
-# =====================================
-# 短いシネマティック効果音
-# =====================================
+def download_image(query, number):
+    print("画像検索:", query)
 
-def make_transition_sound(path, seed):
-    random.seed(seed)
+    response = requests.get(
+        "https://commons.wikimedia.org/w/api.php",
+        params={
+            "action": "query",
+            "generator": "search",
+            "gsrsearch": query + " filetype:bitmap",
+            "gsrnamespace": 6,
+            "gsrlimit": 20,
+            "prop": "imageinfo",
+            "iiprop": "url|extmetadata",
+            "iiurlwidth": 1400,
+            "format": "json"
+        },
+        headers={"User-Agent": "HistoryShortsBot/1.0"},
+        timeout=30
+    )
+    response.raise_for_status()
 
-    sample_rate = 24000
-    duration = 0.55
+    pages = response.json().get("query", {}).get("pages", {})
+    candidates = []
 
-    with wave.open(str(path), "wb") as wav:
-        wav.setnchannels(2)
-        wav.setsampwidth(2)
-        wav.setframerate(sample_rate)
+    for page in pages.values():
+        info = page.get("imageinfo", [{}])[0]
+        meta = info.get("extmetadata", {})
 
-        frames = []
+        license_name = meta.get(
+            "LicenseShortName", {}
+        ).get("value", "")
 
-        for n in range(int(sample_rate * duration)):
-            t = n / sample_rate
+        license_url = meta.get(
+            "LicenseUrl", {}
+        ).get("value", "")
 
-            progress = t / duration
-            envelope = max(0, 1 - progress) ** 1.6
+        # ライセンスを確認できない画像は使わない
+        if not license_name:
+            continue
 
-            # 低い衝撃音
-            boom = math.sin(
-                2 * math.pi * (85 - 35 * progress) * t
-            ) * 0.22
+        low = license_name.lower()
 
-            # 短い風切り音
-            noise = random.uniform(-1, 1)
-            whoosh = noise * (progress ** 2) * 0.12
+        if "nc" in low or "nd" in low:
+            continue
 
-            sample = (boom + whoosh) * envelope
-            sample = max(-0.8, min(0.8, sample))
+        image_url = info.get("thumburl") or info.get("url")
 
-            value = int(sample * 32767)
+        if image_url:
+            candidates.append({
+                "url": image_url,
+                "title": page.get("title", ""),
+                "license": license_name,
+                "license_url": license_url,
+                "page_url": info.get("descriptionurl", "")
+            })
 
-            frames.append(
-                struct.pack("<hh", value, value)
+    if not candidates:
+        raise RuntimeError("利用条件を確認できる画像がありません")
+
+    selected = random.choice(candidates)
+
+    image_response = requests.get(
+        selected["url"], timeout=40
+    )
+    image_response.raise_for_status()
+
+    image = Image.open(
+        BytesIO(image_response.content)
+    ).convert("RGB")
+
+    path = WORK / f"image_{number}.jpg"
+    image.save(path, quality=92)
+
+    return path, selected
+
+
+def fallback_image(number):
+    image = Image.new("RGB", (W, H), (20, 28, 45))
+    draw = ImageDraw.Draw(image)
+
+    draw.text(
+        (100, 800),
+        "HISTORY",
+        font=font(110),
+        fill="white"
+    )
+
+    path = WORK / f"image_{number}.jpg"
+    image.save(path)
+
+    return path
+
+
+def make_voice(text, speaker, number, effect=""):
+    speaker_id = SPEAKERS[speaker]
+
+    response = requests.post(
+        f"{VOICEVOX}/audio_query",
+        params={
+            "text": text,
+            "speaker": speaker_id
+        },
+        timeout=60
+    )
+    response.raise_for_status()
+
+    query = response.json()
+    query["speedScale"] = 1.15
+    query["volumeScale"] = 1.0
+    query["intonationScale"] = 1.0
+
+    response = requests.post(
+        f"{VOICEVOX}/synthesis",
+        params={"speaker": speaker_id},
+        json=query,
+        timeout=120
+    )
+    response.raise_for_status()
+
+    raw = WORK / f"raw_{number}.wav"
+    raw.write_bytes(response.content)
+
+    output = WORK / f"voice_{number}.wav"
+
+    if effect == "distortion":
+        audio_filter = (
+            "volume=2,"
+            "asoftclip=type=tanh:threshold=0.8,"
+            "volume=0.55,"
+            "alimiter=limit=0.90"
+        )
+    else:
+        audio_filter = "alimiter=limit=0.90"
+
+    run([
+        "ffmpeg", "-y",
+        "-i", str(raw),
+        "-af", audio_filter,
+        str(output)
+    ])
+
+    return output
+
+
+def make_subtitle(speaker, text, number):
+    canvas = Image.new(
+        "RGBA", (W, H), (0, 0, 0, 0)
+    )
+
+    draw = ImageDraw.Draw(canvas)
+
+    draw.rounded_rectangle(
+        (45, 1370, 1035, 1850),
+        radius=35,
+        fill=(8, 12, 25, 225),
+        outline=(255, 255, 255, 100),
+        width=3
+    )
+
+    if speaker == "犯人":
+        name_color = (100, 220, 255, 255)
+        portrait = ASSETS / "hannin.png"
+    else:
+        name_color = (255, 130, 220, 255)
+        portrait = ASSETS / "purp.png"
+
+    if portrait.exists():
+        try:
+            character = Image.open(
+                portrait
+            ).convert("RGBA")
+
+            character.thumbnail((240, 300))
+            canvas.alpha_composite(
+                character, (65, 1500)
             )
+        except Exception as error:
+            print("キャラ画像エラー:", error)
 
-        wav.writeframes(b"".join(frames))
+    draw = ImageDraw.Draw(canvas)
+
+    draw.text(
+        (340, 1435),
+        speaker,
+        font=font(54),
+        fill=name_color,
+        stroke_width=2,
+        stroke_fill=(0, 0, 0, 255)
+    )
+
+    lines = textwrap.wrap(text, width=17)
+    y = 1530
+
+    for line in lines[:4]:
+        draw.text(
+            (340, y),
+            line,
+            font=font(58),
+            fill=(255, 255, 255, 255),
+            stroke_width=3,
+            stroke_fill=(0, 0, 0, 255)
+        )
+        y += 85
+
+    path = WORK / f"subtitle_{number}.png"
+    canvas.save(path)
+
+    return path
 
 
-# =====================================
-# ナレーションと効果音を合成
-# =====================================
+def make_clip(image_path, voice_path, subtitle_path, number):
+    seconds = duration(voice_path) + 0.25
 
-def make_clip(image, voice, sfx, output):
-    duration = audio_duration(voice)
+    output = WORK / f"clip_{number:04d}.mp4"
 
     run([
         "ffmpeg", "-y",
         "-loop", "1",
-        "-framerate", str(FPS),
-        "-i", str(image),
-        "-i", str(voice),
-        "-i", str(sfx),
-
+        "-i", str(image_path),
+        "-i", str(voice_path),
+        "-i", str(subtitle_path),
         "-filter_complex",
         (
-            "[1:a]volume=1.0[voice];"
-            f"[2:a]volume={SFX_VOLUME},adelay=100|100[fx];"
-            "[voice][fx]amix=inputs=2:duration=first:"
-            "dropout_transition=0[a]"
+            "[0:v]scale=1080:1920:"
+            "force_original_aspect_ratio=increase,"
+            "crop=1080:1920,"
+            "zoompan=z='min(zoom+0.0005,1.08)':"
+            "d=1:s=1080x1920:fps=24[bg];"
+            "[bg][2:v]overlay=0:0,format=yuv420p[v]"
         ),
-
-        "-map", "0:v",
-        "-map", "[a]",
-
-        "-vf",
-        "scale=1180:2100:force_original_aspect_ratio=increase,"
-        "crop=1180:2100,"
-        "zoompan=z='min(zoom+0.00035,1.07)':"
-        "x='iw/2-(iw/zoom/2)':"
-        "y='ih/2-(ih/zoom/2)':"
-        "d=1:s=1080x1920:fps=24,"
-        "setsar=1",
-
-        "-t", str(duration),
+        "-map", "[v]",
+        "-map", "1:a",
+        "-t", str(seconds),
+        "-r", str(FPS),
         "-c:v", "libx264",
-        "-preset", "ultrafast",
-        "-pix_fmt", "yuv420p",
+        "-preset", "veryfast",
+        "-crf", "23",
         "-c:a", "aac",
-        "-b:a", "160k",
+        "-b:a", "192k",
         "-shortest",
         str(output)
     ])
 
+    return output
 
-# =====================================
-# 動画を結合してBGMを追加
-# =====================================
 
-def final_mix(clips, bgm, output):
+def make_bgm(seconds):
+    sample_rate = 44100
+    path = WORK / "bgm.wav"
+
+    notes = [110.0, 164.81, 220.0, 261.63]
+    total = int(sample_rate * seconds)
+
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(2)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+
+        frames = bytearray()
+
+        for i in range(total):
+            t = i / sample_rate
+
+            fade = min(1.0, t / 2)
+            fade *= min(1.0, (seconds - t) / 2)
+
+            value = 0.0
+
+            for index, note in enumerate(notes):
+                value += math.sin(
+                    2 * math.pi * note * t
+                    + math.sin(t * 0.15) * 0.4
+                ) * (0.018 / (index + 1))
+
+            sample = int(value * fade * 32767)
+            frames.extend(
+                struct.pack("<hh", sample, sample)
+            )
+
+        wav.writeframes(frames)
+
+    return path
+
+
+def create_video(script):
+    title = script["title"]
+    clips = []
+    credits = []
+    line_number = 0
+
+    print("動画生成開始:", title)
+
+    for scene_number, scene in enumerate(script["scenes"]):
+        try:
+            image_path, info = download_image(
+                scene["image_query"], scene_number
+            )
+
+            credits.append(
+                f'{info["title"]}\n'
+                f'License: {info["license"]}\n'
+                f'License URL: {info["license_url"]}\n'
+                f'Image page: {info["page_url"]}'
+            )
+
+        except Exception as error:
+            print("画像取得失敗:", error)
+            image_path = fallback_image(scene_number)
+
+        for line in scene["lines"]:
+            speaker = line["speaker"]
+            text = line["text"]
+            effect = line.get("effect", "")
+
+            if speaker not in SPEAKERS:
+                raise ValueError(
+                    f"話者が登録されていません: {speaker}"
+                )
+
+            print(f"{speaker}: {text}")
+
+            voice = make_voice(
+                text, speaker, line_number, effect
+            )
+
+            subtitle = make_subtitle(
+                speaker, text, line_number
+            )
+
+            clip = make_clip(
+                image_path, voice, subtitle, line_number
+            )
+
+            clips.append(clip)
+            line_number += 1
+
+    if not clips:
+        raise RuntimeError("台本にセリフがありません")
+
     concat_file = WORK / "concat.txt"
 
-    concat_file.write_text(
-        "".join(
-            f"file '{clip.resolve()}'\n"
-            for clip in clips
-        ),
-        encoding="utf-8"
-    )
+    with open(concat_file, "w", encoding="utf-8") as file:
+        for clip in clips:
+            file.write(
+                f"file '{clip.resolve()}'\n"
+            )
 
     joined = WORK / "joined.mp4"
 
@@ -576,122 +413,68 @@ def final_mix(clips, bgm, output):
         str(joined)
     ])
 
+    total_seconds = duration(joined)
+    bgm = make_bgm(total_seconds)
+
+    safe_title = "".join(
+        c for c in title
+        if c.isalnum() or c in " _-"
+    ).strip() or "history"
+
+    final = OUT / f"{safe_title}.mp4"
+
     run([
         "ffmpeg", "-y",
         "-i", str(joined),
         "-i", str(bgm),
-
         "-filter_complex",
         (
-            f"[1:a]volume={BGM_VOLUME}[bg];"
-            "[0:a][bg]amix=inputs=2:duration=first:"
-            "dropout_transition=3,"
-            "alimiter=limit=0.95[a]"
+            "[1:a]volume=0.12[bgm];"
+            "[0:a][bgm]amix=inputs=2:"
+            "duration=first:dropout_transition=2,"
+            "alimiter=limit=0.90[a]"
         ),
-
         "-map", "0:v",
         "-map", "[a]",
         "-c:v", "copy",
         "-c:a", "aac",
         "-b:a", "192k",
         "-movflags", "+faststart",
-        str(output)
+        str(final)
     ])
 
+    source_file = OUT / f"{safe_title}_sources.txt"
 
-# =====================================
-# 動画1本を生成
-# =====================================
+    with open(source_file, "w", encoding="utf-8") as file:
+        file.write(f"Title: {title}\n\n")
+        file.write("Historical source:\n")
+        file.write(script.get("source", "未設定"))
+        file.write("\n\nImage credits:\n")
 
-def create_video(topic, number):
-    folder = WORK / f"video_{number}"
-    folder.mkdir(exist_ok=True)
+        for credit in credits:
+            file.write(credit + "\n\n")
 
-    clips = []
+        file.write("Voice credits:\n")
+        file.write("VOICEVOX:剣崎雌雄\n")
+        file.write("VOICEVOX:雨晴はう\n")
 
-    sfx = folder / "transition.wav"
-    make_transition_sound(sfx, number)
+    print("動画完成:", final)
 
-    voice_files = []
-
-    for i, scene in enumerate(topic["scenes"]):
-        print("シーン生成:", i + 1)
-
-        image = make_scene_image(
-            scene, i, folder
-        )
-
-        voice = make_voice(
-            scene[0], i, folder
-        )
-
-        voice_files.append(voice)
-
-        clip = folder / f"clip_{i}.mp4"
-
-        make_clip(
-            image,
-            voice,
-            sfx,
-            clip
-        )
-
-        clips.append(clip)
-
-    total_duration = sum(
-        audio_duration(v) for v in voice_files
-    )
-
-    bgm = folder / "cinematic_bgm.wav"
-
-    make_bgm(
-        total_duration + 3,
-        bgm,
-        number
-    )
-
-    output = OUT / f"history_{number}.mp4"
-
-    final_mix(
-        clips,
-        bgm,
-        output
-    )
-
-    credits = folder / "image_credits.txt"
-
-    source_file = OUT / f"history_{number}_source.txt"
-
-    source_file.write_text(
-        "Topic: " + topic["title"] + "\n"
-        "Historical reference: " + topic["source"] + "\n"
-        "Music: Original computer-generated composition\n"
-        "Sound effects: Original computer-generated sound\n"
-        "Image credits:\n"
-        + credits.read_text(encoding="utf-8"),
-        encoding="utf-8"
-    )
-
-    print("完成:", output)
-
-
-# =====================================
-# メイン
-# =====================================
 
 def main():
-    print("HISTORY DOCUMENTARY BOT START")
+    script_path = ROOT / "script.json"
 
-    today = datetime.date.today().isoformat()
-    rng = random.Random(today)
+    if not script_path.exists():
+        raise FileNotFoundError(
+            "script.json が見つかりません"
+        )
 
-    selected = rng.sample(TOPICS, 2)
+    with open(script_path, "r", encoding="utf-8") as file:
+        script = json.load(file)
 
-    for number, topic in enumerate(selected, 1):
-        print("\n動画:", topic["title"])
-        create_video(topic, number)
+    create_video(script)
 
-    print("\n全動画の生成が完了しました！")
+    print("全工程完了！")
 
 
 if __name__ == "__main__":
