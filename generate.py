@@ -5,6 +5,8 @@ import struct
 import random
 import subprocess
 import requests
+import datetime
+
 from pathlib import Path
 from io import BytesIO
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -13,14 +15,19 @@ from gtts import gTTS
 ROOT = Path(__file__).parent
 OUT = ROOT / "output"
 WORK = ROOT / "work"
+
 OUT.mkdir(exist_ok=True)
 WORK.mkdir(exist_ok=True)
 
 W, H, FPS = 1080, 1920, 24
 
 HEADERS = {
-    "User-Agent": "HistoryShortsBot/2.0 (educational project)"
+    "User-Agent": "HistoryShortsBot/3.0"
 }
+
+VOICE_SPEED = 1.30
+BGM_VOLUME = 0.12
+SFX_VOLUME = 0.32
 
 TOPICS = [
     {
@@ -134,8 +141,8 @@ TOPICS = [
 ]
 
 
-def run(cmd, **kwargs):
-    subprocess.run(cmd, check=True, **kwargs)
+def run(cmd):
+    subprocess.run(cmd, check=True)
 
 
 def font(size):
@@ -143,18 +150,17 @@ def font(size):
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf"
     ]
-    for p in paths:
-        if Path(p).exists():
-            return ImageFont.truetype(p, size)
+
+    for path in paths:
+        if Path(path).exists():
+            return ImageFont.truetype(path, size)
+
     return ImageFont.load_default()
 
 
-# =====================================
-# 画像取得
-# =====================================
-
 def get_image(query):
     api = "https://commons.wikimedia.org/w/api.php"
+
     params = {
         "action": "query",
         "generator": "search",
@@ -168,24 +174,25 @@ def get_image(query):
     }
 
     try:
-        r = requests.get(
-            api, params=params, headers=HEADERS, timeout=30
+        response = requests.get(
+            api, params=params,
+            headers=HEADERS, timeout=30
         )
-        r.raise_for_status()
+        response.raise_for_status()
 
-        pages = r.json().get("query", {}).get("pages", {})
+        pages = response.json().get(
+            "query", {}
+        ).get("pages", {})
 
         for page in pages.values():
             infos = page.get("imageinfo", [])
+
             if not infos:
                 continue
 
             info = infos[0]
-            url = info.get("thumburl") or info.get("url")
-            if not url:
-                continue
-
             metadata = info.get("extmetadata", {})
+
             license_name = metadata.get(
                 "LicenseShortName", {}
             ).get("value", "")
@@ -193,8 +200,14 @@ def get_image(query):
             if not license_name:
                 continue
 
-            low = license_name.lower()
-            if "nc" in low or "nd" in low:
+            license_lower = license_name.lower()
+
+            if "nc" in license_lower or "nd" in license_lower:
+                continue
+
+            url = info.get("thumburl") or info.get("url")
+
+            if not url:
                 continue
 
             image_response = requests.get(
@@ -213,10 +226,15 @@ def get_image(query):
                 "Artist", {}
             ).get("value", "Unknown")
 
-            return img, page.get("title", ""), artist, license_name
+            return (
+                img,
+                page.get("title", ""),
+                artist,
+                license_name
+            )
 
-    except Exception as e:
-        print("画像検索エラー:", e)
+    except Exception as error:
+        print("画像取得エラー:", error)
 
     return None
 
@@ -224,83 +242,97 @@ def get_image(query):
 def fallback_image(query):
     img = Image.new("RGB", (W, H), (25, 32, 48))
     draw = ImageDraw.Draw(img)
-    draw.text((70, 750), "HISTORY", font=font(85), fill=(220, 180, 100))
-    draw.text((70, 900), query, font=font(38), fill="white")
+
+    draw.text(
+        (70, 750), "HISTORY",
+        font=font(85),
+        fill=(220, 180, 100)
+    )
+
+    draw.text(
+        (70, 900), query,
+        font=font(38),
+        fill="white"
+    )
+
     return img
 
 
-# =====================================
-# 映像デザイン
-# =====================================
-
-def make_scene_image(topic, scene, index, folder):
+def make_scene_image(scene, index, folder):
     text, query, caption = scene
     result = get_image(query)
 
     if result:
-        img, file_title, artist, license_name = result
+        img, title, artist, license_name = result
+
         credit = (
-            f"Title: {file_title}\n"
+            f"Title: {title}\n"
             f"Artist: {artist}\n"
-            f"License: {license_name}\n"
+            f"License: {license_name}\n\n"
         )
     else:
         img = fallback_image(query)
-        credit = "Fallback illustration\n"
+        credit = "Fallback illustration\n\n"
 
     img = ImageOps.fit(
         img, (W, H),
         method=Image.Resampling.LANCZOS
     ).convert("RGBA")
 
-    # 映画風の暗い色調
-    overlay = Image.new("RGBA", (W, H), (5, 8, 18, 85))
+    overlay = Image.new(
+        "RGBA", (W, H), (5, 8, 18, 85)
+    )
+
     img = Image.alpha_composite(img, overlay)
     draw = ImageDraw.Draw(img)
 
-    # 上部タイトル
     draw.rounded_rectangle(
         (45, 65, 1035, 220),
         radius=25,
         fill=(8, 12, 22, 215)
     )
+
     draw.text(
-        (80, 105), "HISTORY DOCUMENTARY",
-        font=font(37), fill=(232, 190, 110)
+        (80, 105),
+        "HISTORY DOCUMENTARY",
+        font=font(37),
+        fill=(232, 190, 110)
     )
 
-    # 下部字幕
     draw.rounded_rectangle(
         (45, 1370, 1035, 1710),
         radius=28,
         fill=(5, 8, 15, 220)
     )
 
+    f = font(62)
     lines = []
     current = ""
-    f = font(62)
 
     for char in caption:
         test = current + char
+
         if draw.textbbox((0, 0), test, font=f)[2] < 890:
             current = test
         else:
             lines.append(current)
             current = char
+
     if current:
         lines.append(current)
 
     y = 1440
+
     for line in lines:
         draw.text(
-            (85, y), line, font=f,
+            (85, y), line,
+            font=f,
             fill="white",
             stroke_width=3,
-            stroke_fill=(0, 0, 0)
+            stroke_fill="black"
         )
         y += 95
 
-    # シーン番号
     draw.text(
         (80, 1800),
         f"SCENE {index + 1:02}",
@@ -309,29 +341,38 @@ def make_scene_image(topic, scene, index, folder):
     )
 
     path = folder / f"scene_{index}.jpg"
-    img.convert("RGB").save(path, quality=94)
 
-    with open(folder / "image_credits.txt", "a", encoding="utf-8") as f:
-        f.write(credit + "\n")
+    img.convert("RGB").save(
+        path, quality=94
+    )
+
+    with open(
+        folder / "image_credits.txt",
+        "a", encoding="utf-8"
+    ) as file:
+        file.write(credit)
 
     return path
 
 
 # =====================================
-# ナレーション生成・高速化
+# ナレーション
 # =====================================
 
 def make_voice(text, index, folder):
     raw = folder / f"voice_raw_{index}.mp3"
     fast = folder / f"voice_{index}.mp3"
 
-    gTTS(text=text, lang="ja", slow=False).save(str(raw))
+    gTTS(
+        text=text,
+        lang="ja",
+        slow=False
+    ).save(str(raw))
 
-    # 1.15倍速。声の高さをなるべく維持
     run([
         "ffmpeg", "-y",
         "-i", str(raw),
-        "-filter:a", "atempo=1.15",
+        "-filter:a", f"atempo={VOICE_SPEED}",
         "-c:a", "libmp3lame",
         "-b:a", "128k",
         str(fast)
@@ -340,20 +381,30 @@ def make_voice(text, index, folder):
     return fast
 
 
+def audio_duration(path):
+    result = subprocess.check_output([
+        "ffprobe", "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        str(path)
+    ], text=True)
+
+    return float(result.strip())
+
+
 # =====================================
-# オリジナル映画風BGMを作曲
+# 映画風のオリジナルBGM
 # =====================================
 
 def make_bgm(duration, path, seed):
-    print("オリジナルBGMを作曲中...")
+    print("映画風BGMを作曲中...")
 
     random.seed(seed)
 
     sample_rate = 24000
     total = int(duration * sample_rate)
 
-    # 重厚で落ち着いたマイナー系のコード進行
-    progressions = [
+    chords = [
         [110.00, 130.81, 164.81],
         [98.00, 116.54, 146.83],
         [82.41, 98.00, 123.47],
@@ -372,7 +423,7 @@ def make_bgm(duration, path, seed):
 
             for n in range(start, min(start + chunk, total)):
                 t = n / sample_rate
-                chord = progressions[int(t / 9) % len(progressions)]
+                chord = chords[int(t / 9) % len(chords)]
 
                 fade_in = min(1.0, t / 3)
                 fade_out = min(1.0, (duration - t) / 4)
@@ -386,34 +437,38 @@ def make_bgm(duration, path, seed):
                         * (0.035 / (j + 1))
                     )
 
-                # 低音のパルス
-                pulse = (
+                bass = (
                     math.sin(2 * math.pi * 55 * t)
-                    * (0.025 * (0.5 + 0.5 * math.sin(2 * math.pi * 0.5 * t)))
+                    * 0.025
+                    * (0.5 + 0.5 * math.sin(2 * math.pi * 0.5 * t))
                 )
 
-                # 高音の空気感
                 shimmer = (
                     math.sin(2 * math.pi * 440 * t)
                     * 0.006
                 )
 
-                sample = (pad + pulse + shimmer) * envelope
+                sample = (pad + bass + shimmer) * envelope
                 sample = max(-0.8, min(0.8, sample))
 
                 value = int(sample * 32767)
-                frames.append(struct.pack("<hh", value, value))
+
+                frames.append(
+                    struct.pack("<hh", value, value)
+                )
 
             wav.writeframes(b"".join(frames))
 
 
 # =====================================
-# 効果音生成
+# 短いシネマティック効果音
 # =====================================
 
-def make_transition_sound(path):
+def make_transition_sound(path, seed):
+    random.seed(seed)
+
     sample_rate = 24000
-    duration = 0.65
+    duration = 0.55
 
     with wave.open(str(path), "wb") as wav:
         wav.setnchannels(2)
@@ -424,43 +479,57 @@ def make_transition_sound(path):
 
         for n in range(int(sample_rate * duration)):
             t = n / sample_rate
-            envelope = max(0, 1 - t / duration)
 
-            sound = (
-                math.sin(2 * math.pi * (100 - 55 * t) * t)
-                * envelope * 0.17
+            progress = t / duration
+            envelope = max(0, 1 - progress) ** 1.6
+
+            # 低い衝撃音
+            boom = math.sin(
+                2 * math.pi * (85 - 35 * progress) * t
+            ) * 0.22
+
+            # 短い風切り音
+            noise = random.uniform(-1, 1)
+            whoosh = noise * (progress ** 2) * 0.12
+
+            sample = (boom + whoosh) * envelope
+            sample = max(-0.8, min(0.8, sample))
+
+            value = int(sample * 32767)
+
+            frames.append(
+                struct.pack("<hh", value, value)
             )
-
-            value = int(sound * 32767)
-            frames.append(struct.pack("<hh", value, value))
 
         wav.writeframes(b"".join(frames))
 
 
 # =====================================
-# 動画シーン作成
+# ナレーションと効果音を合成
 # =====================================
 
-def audio_duration(path):
-    result = subprocess.check_output([
-        "ffprobe", "-v", "error",
-        "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1",
-        str(path)
-    ], text=True)
-
-    return float(result.strip())
-
-
-def make_clip(image, audio, output):
-    duration = audio_duration(audio)
+def make_clip(image, voice, sfx, output):
+    duration = audio_duration(voice)
 
     run([
         "ffmpeg", "-y",
         "-loop", "1",
         "-framerate", str(FPS),
         "-i", str(image),
-        "-i", str(audio),
+        "-i", str(voice),
+        "-i", str(sfx),
+
+        "-filter_complex",
+        (
+            "[1:a]volume=1.0[voice];"
+            f"[2:a]volume={SFX_VOLUME},adelay=100|100[fx];"
+            "[voice][fx]amix=inputs=2:duration=first:"
+            "dropout_transition=0[a]"
+        ),
+
+        "-map", "0:v",
+        "-map", "[a]",
+
         "-vf",
         "scale=1180:2100:force_original_aspect_ratio=increase,"
         "crop=1180:2100,"
@@ -469,19 +538,20 @@ def make_clip(image, audio, output):
         "y='ih/2-(ih/zoom/2)':"
         "d=1:s=1080x1920:fps=24,"
         "setsar=1",
+
         "-t", str(duration),
         "-c:v", "libx264",
         "-preset", "ultrafast",
         "-pix_fmt", "yuv420p",
         "-c:a", "aac",
-        "-b:a", "128k",
+        "-b:a", "160k",
         "-shortest",
         str(output)
     ])
 
 
 # =====================================
-# BGM・ナレーションのミックス
+# 動画を結合してBGMを追加
 # =====================================
 
 def final_mix(clips, bgm, output):
@@ -506,15 +576,19 @@ def final_mix(clips, bgm, output):
         str(joined)
     ])
 
-    # BGMをナレーションより控えめにミックス
     run([
         "ffmpeg", "-y",
         "-i", str(joined),
         "-i", str(bgm),
+
         "-filter_complex",
-        "[1:a]volume=0.18[bg];"
-        "[0:a][bg]amix=inputs=2:duration=first:dropout_transition=3,"
-        "alimiter=limit=0.95[a]",
+        (
+            f"[1:a]volume={BGM_VOLUME}[bg];"
+            "[0:a][bg]amix=inputs=2:duration=first:"
+            "dropout_transition=3,"
+            "alimiter=limit=0.95[a]"
+        ),
+
         "-map", "0:v",
         "-map", "[a]",
         "-c:v", "copy",
@@ -526,7 +600,7 @@ def final_mix(clips, bgm, output):
 
 
 # =====================================
-# メイン処理
+# 動画1本を生成
 # =====================================
 
 def create_video(topic, number):
@@ -535,54 +609,82 @@ def create_video(topic, number):
 
     clips = []
 
+    sfx = folder / "transition.wav"
+    make_transition_sound(sfx, number)
+
+    voice_files = []
+
     for i, scene in enumerate(topic["scenes"]):
         print("シーン生成:", i + 1)
 
         image = make_scene_image(
-            topic["title"], scene, i, folder
+            scene, i, folder
         )
 
-        audio = make_voice(
+        voice = make_voice(
             scene[0], i, folder
         )
 
+        voice_files.append(voice)
+
         clip = folder / f"clip_{i}.mp4"
 
-        make_clip(image, audio, clip)
+        make_clip(
+            image,
+            voice,
+            sfx,
+            clip
+        )
+
         clips.append(clip)
 
-    total_duration = sum(audio_duration(c) for c in [
-        folder / f"voice_{i}.mp3" for i in range(4)
-    ])
+    total_duration = sum(
+        audio_duration(v) for v in voice_files
+    )
 
     bgm = folder / "cinematic_bgm.wav"
-    make_bgm(total_duration + 2, bgm, number)
 
-    transition = folder / "transition.wav"
-    make_transition_sound(transition)
+    make_bgm(
+        total_duration + 3,
+        bgm,
+        number
+    )
 
     output = OUT / f"history_{number}.mp4"
 
-    final_mix(clips, bgm, output)
+    final_mix(
+        clips,
+        bgm,
+        output
+    )
 
-    (OUT / f"history_{number}_source.txt").write_text(
+    credits = folder / "image_credits.txt"
+
+    source_file = OUT / f"history_{number}_source.txt"
+
+    source_file.write_text(
         "Topic: " + topic["title"] + "\n"
         "Historical reference: " + topic["source"] + "\n"
         "Music: Original computer-generated composition\n"
-        "Image credits: See work folder image_credits.txt\n",
+        "Sound effects: Original computer-generated sound\n"
+        "Image credits:\n"
+        + credits.read_text(encoding="utf-8"),
         encoding="utf-8"
     )
 
     print("完成:", output)
 
 
+# =====================================
+# メイン
+# =====================================
+
 def main():
     print("HISTORY DOCUMENTARY BOT START")
 
-    # 毎日同じ日に同じテーマが重複しないよう選ぶ
-    import datetime
     today = datetime.date.today().isoformat()
     rng = random.Random(today)
+
     selected = rng.sample(TOPICS, 2)
 
     for number, topic in enumerate(selected, 1):
