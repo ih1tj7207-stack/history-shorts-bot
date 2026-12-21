@@ -1,11 +1,10 @@
 
-name: Generate History Shorts
+name: History Documentary Shorts
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 0 * * *"
-    - cron: "0 12 * * *"
+    - cron: "0 23 * * *"
 
 permissions:
   contents: read
@@ -13,6 +12,8 @@ permissions:
 jobs:
   generate:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -22,18 +23,24 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install dependencies
+      - name: Install FFmpeg
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-noto-cjk
+
+      - name: Install Python libraries
+        run: |
+          python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Generate video
-        run: python generate.py
+      - name: Generate Shorts
+        run: |
+          python generate.py
 
-      - name: Save generated video
+      - name: Upload videos
         uses: actions/upload-artifact@v4
         with:
-          name: history-short
+          name: history-documentary-shorts
           path: output/
-          retention-days: 3
+          if-no-files-found: error
+          retention-days: 7
