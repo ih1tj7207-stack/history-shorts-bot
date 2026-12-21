@@ -469,7 +469,7 @@ def make_subtitle(speaker, text, caption, number):
 # =====================================
 
 def make_clip(image_path, voice_path, subtitle_path, number):
-    seconds = duration(voice_path) + 0.35
+    seconds = get_duration(voice_path) + 0.35
 
     output = WORK / f"clip_{number:04d}.mp4"
 
