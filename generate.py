@@ -1,28 +1,26 @@
 
+import os
 import json
 import math
-import random
-import subprocess
 import wave
 import struct
-import shutil
-import re
-import time
+import random
+import subprocess
+import requests
 from pathlib import Path
 from io import BytesIO
-
-import requests
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance
 
 ROOT = Path(__file__).parent
-OUT = ROOT / "output"
-WORK = ROOT / "work"
 ASSETS = ROOT / "assets"
+OUTPUT = ROOT / "output"
+TEMP = ROOT / "temp"
 
-for folder in (OUT, WORK, ASSETS):
-    folder.mkdir(exist_ok=True)
+OUTPUT.mkdir(exist_ok=True)
+TEMP.mkdir(exist_ok=True)
 
-W, H, FPS = 1080, 1920, 24
+WIDTH, HEIGHT = 1080, 1920
+FPS = 30
 VOICEVOX = "http://127.0.0.1:50021"
 
 SPEAKERS = {
@@ -30,25 +28,30 @@ SPEAKERS = {
     "パープ": 10
 }
 
-HEADERS = {
-    "User-Agent": "HistoryShortsBot/3.0 educational project"
-}
+PURP_IMAGES = [
+    "IMG_1741.png",
+    "IMG_1745.png",
+    "IMG_1746.png",
+    "IMG_1747.png"
+]
+
+HANNIN_IMAGE = "IMG_1749.png"
+WAIT_IMAGE = "IMG_1751.png"
 
 FONT_PATHS = [
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+    "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 ]
 
-IMAGE_CACHE = {}
+def run(cmd):
+    subprocess.run(cmd, check=True)
 
-
-# =====================================
-# 共通
-# =====================================
-
-def run(command):
-    subprocess.run(command, check=True)
-
+def get_font(size):
+    for path in FONT_PATHS:
+        if Path(path).exists():
+            return ImageFont.truetype(path, size)
+    return ImageFont.load_default()
 
 def get_duration(path):
     result = subprocess.check_output([
@@ -59,317 +62,218 @@ def get_duration(path):
     ])
     return float(result.decode().strip())
 
+def voicevox_ready():
+    for _ in range(60):
+        try:
+            r = requests.get(VOICEVOX + "/version", timeout=3)
+            if r.ok:
+                return True
+        except requests.RequestException:
+            pass
+        import time
+        time.sleep(2)
+    raise RuntimeError("VOICEVOXが起動していません。daily.ymlを確認してください。")
 
-def get_font(size):
-    for path in FONT_PATHS:
-        if Path(path).exists():
-            return ImageFont.truetype(path, size)
-    return ImageFont.load_default()
+def make_voice(text, speaker_name, output_path, effect=""):
+    speaker_id = SPEAKERS[speaker_name]
 
-
-def safe_name(name):
-    name = re.sub(r'[\\/:*?"<>|]', "_", name)
-    return name[:80] or "history"
-
-
-def clean_work():
-    for item in WORK.iterdir():
-        if item.is_file():
-            item.unlink()
-        elif item.is_dir():
-            shutil.rmtree(item)
-
-
-# =====================================
-# Wikimedia Commons 写真検索
-# =====================================
-
-def license_allowed(name):
-    value = name.lower().replace(" ", "").replace("-", "")
-
-    if "nc" in value or "nd" in value:
-        return False
-
-    allowed = (
-        "cc0" in value
-        or "publicdomain" in value
-        or value.startswith("pd")
-        or "ccby" in value
+    query = requests.post(
+        VOICEVOX + "/audio_query",
+        params={"text": text, "speaker": speaker_id},
+        timeout=60
     )
+    query.raise_for_status()
+    data = query.json()
 
-    return allowed
+    data["speedScale"] = 1.12
+    data["volumeScale"] = 1.0
+    data["intonationScale"] = 1.08
 
-
-def search_commons(query):
-    response = requests.get(
-        "https://commons.wikimedia.org/w/api.php",
-        params={
-            "action": "query",
-            "generator": "search",
-            "gsrsearch": query,
-            "gsrnamespace": 6,
-            "gsrlimit": 35,
-            "prop": "imageinfo",
-            "iiprop": "url|extmetadata",
-            "iiurlwidth": 1400,
-            "format": "json"
-        },
-        headers=HEADERS,
-        timeout=45
+    synthesis = requests.post(
+        VOICEVOX + "/synthesis",
+        params={"speaker": speaker_id},
+        json=data,
+        timeout=120
     )
-    response.raise_for_status()
+    synthesis.raise_for_status()
 
-    pages = response.json().get(
-        "query", {}
-    ).get("pages", {})
+    raw_path = Path(output_path).with_name(
+        Path(output_path).stem + "_raw.wav"
+    )
+    raw_path.write_bytes(synthesis.content)
+
+    if effect == "distortion":
+        run([
+            "ffmpeg", "-y", "-i", str(raw_path),
+            "-af", "volume=1.12,asoftclip=type= tanh:threshold=0.75",
+            "-ar", "48000", str(output_path)
+        ])
+        raw_path.unlink(missing_ok=True)
+    else:
+        raw_path.replace(output_path)
+
+def search_commons(query, count=30):
+    api = "https://commons.wikimedia.org/w/api.php"
+    params = {
+        "action": "query",
+        "generator": "search",
+        "gsrsearch": "filetype:bitmap " + query,
+        "gsrnamespace": 6,
+        "gsrlimit": count,
+        "prop": "imageinfo",
+        "iiprop": "url|extmetadata",
+        "iiurlwidth": 1400,
+        "format": "json"
+    }
+
+    try:
+        response = requests.get(
+            api, params=params,
+            headers={"User-Agent": "HistoryShortsBot/1.0"},
+            timeout=30
+        )
+        response.raise_for_status()
+        pages = response.json().get("query", {}).get("pages", {})
+    except Exception as e:
+        print("画像検索エラー:", e)
+        return []
 
     results = []
 
     for page in pages.values():
-        infos = page.get("imageinfo", [])
-
-        if not infos:
+        info_list = page.get("imageinfo", [])
+        if not info_list:
             continue
 
-        info = infos[0]
+        info = info_list[0]
         meta = info.get("extmetadata", {})
 
-        license_name = meta.get(
-            "LicenseShortName", {}
-        ).get("value", "")
+        license_name = meta.get("LicenseShortName", {}).get("value", "")
+        allowed = ["CC0", "Public domain", "CC BY", "CC BY-SA"]
 
-        if not license_allowed(license_name):
+        if not any(x.lower() in license_name.lower() for x in allowed):
             continue
 
         url = info.get("thumburl") or info.get("url")
-
-        if not url:
-            continue
-
-        results.append({
-            "url": url,
-            "title": page.get("title", ""),
-            "license": license_name,
-            "license_url": meta.get(
-                "LicenseUrl", {}
-            ).get("value", ""),
-            "artist": meta.get(
-                "Artist", {}
-            ).get("value", ""),
-            "page_url": info.get(
-                "descriptionurl", ""
-            )
-        })
+        if url:
+            results.append({
+                "url": url,
+                "title": page.get("title", ""),
+                "license": license_name,
+                "artist": meta.get("Artist", {}).get("value", "")
+            })
 
     return results
 
-
-def download_image(query, number):
-    if not query:
-        raise RuntimeError("画像検索語が設定されていません")
-
-    if query in IMAGE_CACHE:
-        print("画像キャッシュを使用:", query)
-        return IMAGE_CACHE[query]
-
-    print("写真検索:", query)
-
-    search_terms = [
-        query,
-        query + " historical photograph",
-        query + " Wikimedia Commons",
-        query + " historical archive"
+def line_query(base_query, index, text):
+    topics = [
+        "British Empire historical map",
+        "British Empire world map colonies",
+        "British Empire decolonization independence",
+        "British Empire historical colonies",
+        "British Empire history",
+        "British Empire historical illustration",
+        "British Empire independence movement"
     ]
 
-    candidates = []
+    if "British Empire" in base_query:
+        return topics[index % len(topics)]
 
-    for term in search_terms:
-        try:
-            candidates = search_commons(term)
-            if candidates:
+    return base_query
+
+def download_image(info, index):
+    path = TEMP / f"history_{index:03d}.jpg"
+
+    try:
+        response = requests.get(info["url"], timeout=40)
+        response.raise_for_status()
+        image = Image.open(BytesIO(response.content)).convert("RGB")
+        image.save(path, quality=92)
+        return path
+    except Exception as e:
+        print("画像ダウンロード失敗:", e)
+        return None
+
+def get_history_images(scene, total):
+    base_query = scene.get("image_query", "historical documentary")
+    images = []
+    used = set()
+    credits = []
+
+    for i in range(total):
+        query = line_query(
+            base_query,
+            i,
+            scene["lines"][i]["text"]
+        )
+
+        results = search_commons(query, 30)
+        selected = None
+
+        for result in results:
+            if result["title"] not in used:
+                selected = result
                 break
-        except Exception as error:
-            print("検索エラー:", error)
 
-        time.sleep(1)
+        if selected is None:
+            # 検索結果が少ない場合は、元のテーマでもう一度探す
+            results = search_commons(base_query, 40)
+            for result in results:
+                if result["title"] not in used:
+                    selected = result
+                    break
 
-    if not candidates:
-        raise RuntimeError("使用条件を確認できる写真がありません: " + query)
-
-    random.shuffle(candidates)
-
-    for selected in candidates[:15]:
-        try:
-            response = requests.get(
-                selected["url"],
-                headers=HEADERS,
-                timeout=45
-            )
-            response.raise_for_status()
-
-            image = Image.open(
-                BytesIO(response.content)
-            ).convert("RGB")
-
-            if image.width < 400 or image.height < 300:
+        if selected:
+            used.add(selected["title"])
+            path = download_image(selected, i)
+            if path:
+                images.append(path)
+                credits.append(selected)
+                print("画像取得:", selected["title"])
                 continue
 
-            path = WORK / f"photo_{number}.jpg"
-            image.save(path, quality=94)
+        images.append(None)
+        print("画像取得失敗。背景画像を自動生成します。")
 
-            IMAGE_CACHE[query] = (path, selected)
+    return images, credits
 
-            print("写真取得成功:", selected["title"])
-            print("ライセンス:", selected["license"])
-
-            return path, selected
-
-        except Exception as error:
-            print("写真ダウンロード失敗:", error)
-
-    raise RuntimeError("写真をダウンロードできませんでした")
-
-
-def fallback_image(number):
-    image = Image.new("RGB", (W, H), (20, 28, 45))
+def make_fallback_background(index):
+    image = Image.new("RGB", (WIDTH, HEIGHT), (22, 29, 42))
     draw = ImageDraw.Draw(image)
 
+    for y in range(HEIGHT):
+        shade = int(20 + 25 * y / HEIGHT)
+        draw.line((0, y, WIDTH, y), fill=(shade, shade + 3, shade + 12))
+
     draw.text(
-        (100, 800),
-        "HISTORY",
-        font=get_font(110),
-        fill=(230, 230, 240)
+        (70, 160),
+        "HISTORY DOCUMENTARY",
+        font=get_font(42),
+        fill=(220, 220, 230)
     )
+    return image
 
-    path = WORK / f"fallback_{number}.jpg"
-    image.save(path)
-
-    return path
-
-
-# =====================================
-# VOICEVOX
-# =====================================
-
-def make_voice(text, speaker, number, effect=""):
-    speaker_id = SPEAKERS[speaker]
-
-    response = requests.post(
-        VOICEVOX + "/audio_query",
-        params={
-            "text": text,
-            "speaker": speaker_id
-        },
-        timeout=90
-    )
-    response.raise_for_status()
-
-    query = response.json()
-    query["speedScale"] = 1.15
-    query["volumeScale"] = 1.0
-
-    response = requests.post(
-        VOICEVOX + "/synthesis",
-        params={"speaker": speaker_id},
-        json=query,
-        timeout=180
-    )
-    response.raise_for_status()
-
-    raw = WORK / f"raw_{number}.wav"
-    raw.write_bytes(response.content)
-
-    output = WORK / f"voice_{number}.wav"
-
-    if effect == "distortion":
-        audio_filter = (
-            "volume=1.8,"
-            "asoftclip=type=tanh:threshold=0.8,"
-            "volume=0.55,"
-            "alimiter=limit=0.85"
-        )
+def make_background(path, index):
+    if path and Path(path).exists():
+        image = Image.open(path).convert("RGB")
     else:
-        audio_filter = "alimiter=limit=0.85"
+        image = make_fallback_background(index)
 
-    run([
-        "ffmpeg", "-y",
-        "-i", str(raw),
-        "-af", audio_filter,
-        str(output)
-    ])
+    ratio = max(WIDTH / image.width, HEIGHT / image.height)
+    size = (
+        int(image.width * ratio),
+        int(image.height * ratio)
+    )
+    image = image.resize(size, Image.Resampling.LANCZOS)
 
-    return output
+    left = (image.width - WIDTH) // 2
+    top = (image.height - HEIGHT) // 2
+    image = image.crop((left, top, left + WIDTH, top + HEIGHT))
 
+    image = ImageEnhance.Brightness(image).enhance(0.58)
+    image = ImageEnhance.Contrast(image).enhance(1.12)
 
-# =====================================
-# 効果音
-# =====================================
-
-def make_sound_effect(path, kind):
-    rate = 44100
-    seconds = 0.7 if kind == "whoosh" else 0.5
-    total = int(rate * seconds)
-
-    with wave.open(str(path), "wb") as wav:
-        wav.setnchannels(2)
-        wav.setsampwidth(2)
-        wav.setframerate(rate)
-
-        frames = bytearray()
-
-        for i in range(total):
-            t = i / rate
-            progress = i / total
-
-            if kind == "impact":
-                envelope = math.exp(-10 * t)
-                value = (
-                    math.sin(2 * math.pi * 65 * t)
-                    + 0.3 * math.sin(2 * math.pi * 120 * t)
-                ) * envelope * 0.3
-            else:
-                envelope = math.sin(
-                    math.pi * progress
-                ) ** 1.5
-                noise = random.uniform(-1, 1)
-                tone = math.sin(
-                    2 * math.pi * (150 + 900 * progress) * t
-                )
-                value = (noise * 0.5 + tone * 0.3) * envelope * 0.18
-
-            sample = int(max(-1, min(1, value)) * 32767)
-            frames.extend(struct.pack("<hh", sample, sample))
-
-        wav.writeframes(frames)
-
-
-def add_effect(voice, number, kind):
-    effect = WORK / f"effect_{number}.wav"
-    output = WORK / f"mixed_{number}.wav"
-
-    make_sound_effect(effect, kind)
-
-    run([
-        "ffmpeg", "-y",
-        "-i", str(voice),
-        "-i", str(effect),
-        "-filter_complex",
-        (
-            "[1:a]volume=0.30[fx];"
-            "[0:a][fx]amix=inputs=2:"
-            "duration=first:dropout_transition=0,"
-            "alimiter=limit=0.85[a]"
-        ),
-        "-map", "[a]",
-        str(output)
-    ])
-
-    return output
-
-
-# =====================================
-# 字幕
-# =====================================
+    return image.convert("RGBA")
 
 def wrap_text(draw, text, font, max_width):
     lines = []
@@ -377,13 +281,7 @@ def wrap_text(draw, text, font, max_width):
 
     for char in text:
         test = current + char
-        box = draw.textbbox(
-            (0, 0), test,
-            font=font,
-            stroke_width=2
-        )
-
-        if box[2] <= max_width:
+        if draw.textbbox((0, 0), test, font=font)[2] <= max_width:
             current = test
         else:
             if current:
@@ -395,383 +293,267 @@ def wrap_text(draw, text, font, max_width):
 
     return lines
 
+def load_character(filename, max_width=390, max_height=650):
+    path = ASSETS / filename
 
-def make_subtitle(speaker, text, caption, number):
-    canvas = Image.new(
-        "RGBA", (W, H), (0, 0, 0, 0)
-    )
+    if not path.exists():
+        print("キャラクター画像がありません:", path)
+        return None
+
+    image = Image.open(path).convert("RGBA")
+    image.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
+    return image
+
+def add_character(canvas, speaker):
+    if speaker == "犯人":
+        filename = HANNIN_IMAGE
+        x = WIDTH - 390
+    else:
+        filename = random.choice(PURP_IMAGES)
+        x = 25
+
+    character = load_character(filename)
+
+    if character:
+        y = HEIGHT - 1050
+        canvas.alpha_composite(character, (x, y))
+
+def add_wait_sign(canvas):
+    sign = load_character(WAIT_IMAGE, 300, 220)
+
+    if sign:
+        canvas.alpha_composite(sign, (WIDTH - sign.width - 35, 60))
+
+def create_frame(background_path, line, index):
+    canvas = make_background(background_path, index)
+
+    # 最初のセリフだけ待機中の札を表示
+    if index == 0:
+        add_wait_sign(canvas)
+
+    add_character(canvas, line["speaker"])
+
     draw = ImageDraw.Draw(canvas)
+    font = get_font(65)
 
-    # 上部タイトル
-    if caption:
-        draw.rounded_rectangle(
-            (45, 90, 1035, 260),
-            radius=28,
-            fill=(5, 12, 25, 215),
-            outline=(255, 255, 255, 90),
-            width=2
-        )
+    # 字幕の背景
+    box_top = 1450
+    box_bottom = 1785
 
-        cap_font = get_font(42)
-        cap_lines = wrap_text(
-            draw, caption, cap_font, 880
-        )
-
-        y = 125
-        for line in cap_lines[:2]:
-            draw.text(
-                (85, y),
-                line,
-                font=cap_font,
-                fill=(255, 255, 255, 255)
-            )
-            y += 55
-
-    # 字幕パネル
     draw.rounded_rectangle(
-        (35, 1300, 1045, 1880),
-        radius=35,
-        fill=(7, 11, 24, 235),
-        outline=(255, 255, 255, 100),
+        (35, box_top, WIDTH - 35, box_bottom),
+        radius=32,
+        fill=(5, 8, 15, 225),
+        outline=(220, 220, 230, 170),
         width=3
     )
 
-    if speaker == "犯人":
-        name_color = (100, 220, 255, 255)
-        portrait_path = ASSETS / "hannin.png"
-    else:
-        name_color = (255, 130, 220, 255)
-        portrait_path = ASSETS / "purp.png"
-
-    # キャラクターを字幕パネル左側に表示
-    if portrait_path.exists():
-        try:
-            portrait = Image.open(
-                portrait_path
-            ).convert("RGBA")
-
-            portrait.thumbnail((270, 440))
-
-            canvas.alpha_composite(
-                portrait,
-                (45, 1390)
-            )
-
-        except Exception as error:
-            print("キャラクター画像エラー:", error)
-    else:
-        print("キャラクター画像がありません:", portrait_path)
-
-    draw = ImageDraw.Draw(canvas)
+    speaker = line["speaker"]
+    color = (150, 180, 255) if speaker == "パープ" else (255, 210, 130)
 
     draw.text(
-        (335, 1360),
+        (75, box_top + 30),
         speaker,
-        font=get_font(55),
-        fill=name_color,
+        font=get_font(48),
+        fill=color,
         stroke_width=2,
-        stroke_fill=(0, 0, 0, 255)
+        stroke_fill=(0, 0, 0)
     )
 
-    max_width = 665
-    max_height = 430
-    font_size = 58
+    lines = wrap_text(draw, line["text"], font, 900)
+    y = box_top + 105
 
-    while font_size >= 24:
-        text_font = get_font(font_size)
-        lines = wrap_text(
-            draw, text, text_font, max_width
-        )
-
-        if len(lines) * (font_size + 18) <= max_height:
-            break
-
-        font_size -= 2
-
-    y = 1460
-
-    for line in lines:
+    for txt in lines[:3]:
         draw.text(
-            (335, y),
-            line,
-            font=text_font,
-            fill=(255, 255, 255, 255),
-            stroke_width=2,
-            stroke_fill=(0, 0, 0, 255)
+            (75, y),
+            txt,
+            font=font,
+            fill="white",
+            stroke_width=4,
+            stroke_fill=(0, 0, 0)
         )
-        y += font_size + 18
+        y += 85
 
-    path = WORK / f"subtitle_{number}.png"
-    canvas.save(path)
+    return canvas.convert("RGB")
 
-    return path
+def make_bgm(path, duration):
+    sample_rate = 24000
+    total = int(sample_rate * (duration + 1))
 
-
-# =====================================
-# 動画クリップ
-# =====================================
-
-def make_clip(image_path, voice_path, subtitle_path, number):
-    seconds = get_duration(voice_path) + 0.45
-    output = WORK / f"clip_{number:04d}.mp4"
-
-    run([
-        "ffmpeg", "-y",
-        "-loop", "1",
-        "-i", str(image_path),
-        "-i", str(voice_path),
-        "-i", str(subtitle_path),
-        "-filter_complex",
-        (
-            "[0:v]scale=1080:1920:"
-            "force_original_aspect_ratio=increase,"
-            "crop=1080:1920,"
-            "zoompan="
-            "z='min(zoom+0.0005,1.08)':"
-            "d=1:s=1080x1920:fps=24[bg];"
-            "[bg][2:v]overlay=0:0,format=yuv420p[v]"
-        ),
-        "-map", "[v]",
-        "-map", "1:a",
-        "-t", str(seconds),
-        "-r", str(FPS),
-        "-c:v", "libx264",
-        "-preset", "veryfast",
-        "-crf", "23",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-shortest",
-        str(output)
-    ])
-
-    return output
-
-
-# =====================================
-# BGM
-# =====================================
-
-def make_bgm(seconds):
-    rate = 44100
-    path = WORK / "cinematic_bgm.wav"
-    notes = [55.0, 82.41, 110.0, 164.81]
-    total = int(rate * seconds)
+    # オリジナルの落ち着いたドキュメンタリー風コード進行
+    chords = [
+        [55.00, 82.41, 110.00, 164.81],
+        [49.00, 73.42, 98.00, 146.83],
+        [43.65, 65.41, 87.31, 130.81],
+        [49.00, 73.42, 98.00, 146.83]
+    ]
 
     with wave.open(str(path), "wb") as wav:
         wav.setnchannels(2)
         wav.setsampwidth(2)
-        wav.setframerate(rate)
+        wav.setframerate(sample_rate)
 
-        frames = bytearray()
+        block = 4096
 
-        for i in range(total):
-            t = i / rate
+        for start in range(0, total, block):
+            data = bytearray()
 
-            fade = min(1, t / 3) * min(
-                1, max(0, (seconds - t) / 3)
-            )
+            for n in range(start, min(start + block, total)):
+                t = n / sample_rate
+                chord = chords[int(t / 5) % len(chords)]
 
-            value = 0
+                value = 0.0
 
-            for index, note in enumerate(notes):
-                value += math.sin(
-                    2 * math.pi * note * t
-                ) * (0.018 / (index + 1))
+                for j, freq in enumerate(chord):
+                    value += math.sin(2 * math.pi * freq * t) * (
+                        0.035 if j == 0 else 0.018
+                    )
 
-            sample = int(value * fade * 32767)
-            frames.extend(struct.pack("<hh", sample, sample))
+                # ゆっくりした低音の脈動
+                value += 0.035 * math.sin(2 * math.pi * 41.2 * t)
+                value *= 0.75 + 0.25 * math.sin(2 * math.pi * 0.12 * t)
 
-        wav.writeframes(frames)
+                fade_in = min(1.0, t / 2.0)
+                fade_out = min(1.0, max(0.0, (duration + 1 - t) / 2.0))
+                value *= fade_in * fade_out
 
-    return path
+                sample = int(max(-1, min(1, value)) * 32767)
+                data.extend(struct.pack("<hh", sample, sample))
 
-
-# =====================================
-# 台本から動画を生成
-# =====================================
+            wav.writeframes(data)
 
 def create_video(script):
-    title = script["title"]
-    clips = []
-    credits = []
-    line_number = 0
+    voicevox_ready()
+
+    all_video_parts = []
+    all_audio_parts = []
+    image_credits = []
+    part_number = 0
 
     for scene_number, scene in enumerate(script["scenes"]):
-        scene_image_query = scene.get("image_query", "")
-        caption = scene.get("caption", "")
+        lines = scene["lines"]
+        history_images, credits = get_history_images(scene, len(lines))
+        image_credits.extend(credits)
 
-        for line_index, line in enumerate(scene["lines"]):
-            speaker = line["speaker"]
-            text = line["text"]
+        for line_number, line in enumerate(lines):
+            part_number += 1
+            print("セリフ生成:", line["speaker"], line["text"])
 
-            if speaker not in SPEAKERS:
-                raise ValueError("話者名が不正です: " + speaker)
+            voice_path = TEMP / f"voice_{part_number:03d}.wav"
+            frame_path = TEMP / f"frame_{part_number:03d}.jpg"
+            video_path = TEMP / f"video_{part_number:03d}.mp4"
 
-            # セリフ側の検索語を優先する
-            image_query = line.get(
-                "image_query", scene_image_query
+            make_voice(
+                line["text"],
+                line["speaker"],
+                voice_path,
+                line.get("effect", "")
             )
 
-            # セリフごとに写真を取得
-            try:
-                image_path, info = download_image(
-                    image_query,
-                    line_number
-                )
-
-                if info not in credits:
-                    credits.append(info)
-
-            except Exception as error:
-                print("写真取得失敗:", error)
-                image_path = fallback_image(line_number)
-
-            print(speaker + ": " + text)
-
-            effect = line.get("effect", "")
-
-            voice = make_voice(
-                text,
-                speaker,
-                line_number,
-                effect
+            frame = create_frame(
+                history_images[line_number],
+                line,
+                part_number - 1
             )
+            frame.save(frame_path, quality=94)
 
-            # シーン最初は場面転換音
-            if line_index == 0:
-                voice = add_effect(
-                    voice, line_number, "whoosh"
-                )
+            duration = get_duration(voice_path) + 0.45
 
-            # 音割れ指定セリフには強調音
-            elif effect == "distortion":
-                voice = add_effect(
-                    voice, line_number, "impact"
-                )
+            run([
+                "ffmpeg", "-y",
+                "-loop", "1",
+                "-framerate", str(FPS),
+                "-i", str(frame_path),
+                "-t", str(duration),
+                "-vf", f"scale={WIDTH}:{HEIGHT},format=yuv420p",
+                "-an",
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-r", str(FPS),
+                str(video_path)
+            ])
 
-            subtitle = make_subtitle(
-                speaker,
-                text,
-                caption,
-                line_number
-            )
+            all_video_parts.append(video_path)
+            all_audio_parts.append(voice_path)
 
-            clip = make_clip(
-                image_path,
-                voice,
-                subtitle,
-                line_number
-            )
+    video_list = TEMP / "video_list.txt"
+    with open(video_list, "w", encoding="utf-8") as f:
+        for path in all_video_parts:
+            f.write(f"file '{path.resolve()}'\n")
 
-            clips.append(clip)
-            line_number += 1
+    audio_list = TEMP / "audio_list.txt"
+    with open(audio_list, "w", encoding="utf-8") as f:
+        for path in all_audio_parts:
+            f.write(f"file '{path.resolve()}'\n")
 
-    if not clips:
-        raise RuntimeError("台本にセリフがありません")
-
-    # 動画を連結
-    concat_file = WORK / "concat.txt"
-
-    with open(concat_file, "w", encoding="utf-8") as file:
-        for clip in clips:
-            file.write(
-                "file '" + str(clip.resolve()) + "'\n"
-            )
-
-    joined = WORK / "joined.mp4"
+    joined_video = TEMP / "joined_video.mp4"
+    joined_voice = TEMP / "joined_voice.wav"
+    bgm_path = TEMP / "documentary_bgm.wav"
 
     run([
         "ffmpeg", "-y",
-        "-f", "concat",
-        "-safe", "0",
-        "-i", str(concat_file),
+        "-f", "concat", "-safe", "0",
+        "-i", str(video_list),
         "-c", "copy",
-        str(joined)
+        str(joined_video)
     ])
 
-    total_seconds = get_duration(joined)
-    bgm = make_bgm(total_seconds)
+    run([
+        "ffmpeg", "-y",
+        "-f", "concat", "-safe", "0",
+        "-i", str(audio_list),
+        "-c:a", "pcm_s16le",
+        str(joined_voice)
+    ])
 
-    filename = safe_name(title)
-    final = OUT / (filename + ".mp4")
+    duration = get_duration(joined_voice)
+    make_bgm(bgm_path, duration)
+
+    safe_title = "".join(
+        c if c.isalnum() or c in " _-" else "_"
+        for c in script.get("title", "history")
+    ).strip()
+
+    output_path = OUTPUT / f"{safe_title}.mp4"
 
     run([
         "ffmpeg", "-y",
-        "-i", str(joined),
-        "-i", str(bgm),
+        "-i", str(joined_video),
+        "-i", str(joined_voice),
+        "-i", str(bgm_path),
         "-filter_complex",
-        (
-            "[1:a]volume=0.12[bgm];"
-            "[0:a][bgm]amix=inputs=2:"
-            "duration=first:dropout_transition=2,"
-            "alimiter=limit=0.85[a]"
-        ),
+        "[1:a]volume=1.0[voice];"
+        "[2:a]volume=0.22[bgm];"
+        "[voice][bgm]amix=inputs=2:duration=first:dropout_transition=2,"
+        "alimiter=limit=0.95[aout]",
         "-map", "0:v",
-        "-map", "[a]",
+        "-map", "[aout]",
         "-c:v", "copy",
         "-c:a", "aac",
         "-b:a", "192k",
         "-movflags", "+faststart",
-        str(final)
+        "-shortest",
+        str(output_path)
     ])
 
-    # 出典一覧
-    source_path = OUT / (filename + "_sources.txt")
+    # 画像の出典・ライセンス情報を保存
+    credit_path = OUTPUT / "image_credits.txt"
+    with open(credit_path, "w", encoding="utf-8") as f:
+        f.write("使用画像の出典情報\n\n")
+        for item in image_credits:
+            f.write(f"画像: {item['title']}\n")
+            f.write(f"ライセンス: {item['license']}\n")
+            f.write(f"作者: {item['artist']}\n\n")
 
-    with open(source_path, "w", encoding="utf-8") as file:
-        file.write("タイトル: " + title + "\n\n")
-        file.write("歴史情報の参考URL:\n")
-        file.write(script.get("source", "未設定") + "\n\n")
-
-        file.write("画像の出典:\n\n")
-
-        for info in credits:
-            file.write("画像: " + info["title"] + "\n")
-            file.write("作者: " + info["artist"] + "\n")
-            file.write("ライセンス: " + info["license"] + "\n")
-            file.write("ライセンスURL: " + info["license_url"] + "\n")
-            file.write("画像ページ: " + info["page_url"] + "\n\n")
-
-        file.write("音声クレジット:\n")
-        file.write("VOICEVOX:剣崎雌雄\n")
-        file.write("VOICEVOX:雨晴はう\n")
-
-    print("動画完成:", final)
-
-
-# =====================================
-# メイン
-# =====================================
+    print("動画完成:", output_path)
 
 def main():
-    print("History Shorts Bot 起動")
-
-    response = requests.get(
-        VOICEVOX + "/version",
-        timeout=15
-    )
-    response.raise_for_status()
-
-    print("VOICEVOX接続成功:", response.text)
-
     script_path = ROOT / "script.json"
 
-    if not script_path.exists():
-        raise FileNotFoundError("script.json がありません")
-
-    clean_work()
-    IMAGE_CACHE.clear()
-
-    with open(script_path, "r", encoding="utf-8") as file:
-        script = json.load(file)
-
-    if not script.get("scenes"):
-        raise ValueError("シーンがありません")
+    with open(script_path, "r", encoding="utf-8") as f:
+        script = json.load(f)
 
     create_video(script)
-
-    print("すべての動画生成が完了しました！")
-
 
 if __name__ == "__main__":
     main()
