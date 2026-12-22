@@ -105,7 +105,7 @@ def make_voice(text, speaker_name, output_path, effect=""):
     if effect == "distortion":
         run([
             "ffmpeg", "-y", "-i", str(raw_path),
-            "-af", "volume=1.12,asoftclip=type= tanh:threshold=0.75",
+            "-af", "volume=1.12,asoftclip=type=tanh:threshold=0.75",
             "-ar", "48000", str(output_path)
         ])
         raw_path.unlink(missing_ok=True)
