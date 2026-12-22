@@ -23,30 +23,27 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install FFmpeg and fonts
+      - name: Install FFmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-noto-cjk curl
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
 
       - name: Start VOICEVOX Engine
         run: |
-          docker pull voicevox/voicevox_engine:cpu-latest
-
           docker run -d \
             --name voicevox \
-            -p 127.0.0.1:50021:50021 \
-            voicevox/voicevox_engine:cpu-latest
+            -p 50021:50021 \
+            voicevox/voicevox_engine:cpu-ubuntu20.04-latest
 
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:50021/version; then
-              echo "VOICEVOX is ready!"
-              exit 0
+              echo "VOICEVOX ready"
+              break
             fi
-            sleep 5
+            sleep 2
           done
 
-          docker logs voicevox
-          exit 1
+          curl -fsS http://127.0.0.1:50021/version
 
       - name: Install Python libraries
         run: |
